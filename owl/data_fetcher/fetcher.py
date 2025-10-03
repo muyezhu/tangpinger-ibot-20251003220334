@@ -82,44 +82,75 @@ class DataFetcher:
 
     def fetch_ohlcv(self, symbol, timeframe='1d', since=None, limit=None, params=None):
         """
-        Fetches historical OHLCV (K-line) data.
+        Fetches historical OHLCV (K-line) data, automatically handling pagination.
+        If 'since' is provided, it will fetch all data from that point up to the present.
+        If 'since' is not provided, it will fetch the most recent data (behavior depends on the exchange).
 
         Args:
             symbol (str): The trading symbol (e.g., 'BTC/USDT').
             timeframe (str, optional): The timeframe for K-lines (e.g., '1m', '5m', '1h', '1d'). Defaults to '1d'.
             since (int, optional): Timestamp in milliseconds for the earliest candle. Defaults to None.
-            limit (int, optional): The maximum number of candles to fetch. Defaults to None (exchange default).
+            limit (int, optional): The maximum number of candles to fetch per request. Defaults to exchange default.
             params (dict, optional): Extra parameters to pass to the exchange API.
 
         Returns:
             pandas.DataFrame: A DataFrame with columns ['timestamp', 'open', 'high', 'low', 'close', 'volume'],
-                              or None if an error occurs.
+                              or an empty DataFrame if no data, or None on error.
         """
         if not self.exchange.has['fetchOHLCV']:
             print(f"Exchange {self.exchange_id} does not support fetching OHLCV data.")
             return None
 
-        try:
-            # ccxt returns OHLCV data as a list of lists
-            ohlcv = self.exchange.fetch_ohlcv(symbol, timeframe, since, limit, params or {})
-            if not ohlcv:
-                print(f"No OHLCV data returned for {symbol} with timeframe {timeframe}.")
-                return pd.DataFrame(columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+        all_ohlcv = []
+        current_since = since
 
+        while True:
+            try:
+                # Fetching data for the current window
+                ohlcv = self.exchange.fetch_ohlcv(symbol, timeframe, current_since, limit, params or {})
 
-            df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
-            df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
-            # It's common for exchanges (like OKX) to return the open time of the candle.
-            # For daily candles, this means 00:00 UTC of that day.
-            # The design doc mentions Beijing time (UTC+8). We'll handle timezones higher up.
-            return df
-        except ccxt.NetworkError as e:
-            print(f"Network error while fetching OHLCV for {symbol}: {e}")
-        except ccxt.ExchangeError as e:
-            print(f"Exchange error while fetching OHLCV for {symbol}: {e}")
-        except Exception as e:
-            print(f"An unexpected error occurred while fetching OHLCV for {symbol}: {e}")
-        return None
+                if not ohlcv:
+                    # No more data to fetch
+                    break
+                
+                # To prevent infinite loops if the exchange returns the same last candle
+                if len(all_ohlcv) > 0 and all_ohlcv[-1][0] == ohlcv[-1][0]:
+                    break
+
+                all_ohlcv.extend(ohlcv)
+                
+                # Update 'since' to the timestamp of the last candle + 1 ms
+                current_since = ohlcv[-1][0] + 1
+                
+                # Respect exchange rate limits
+                # The rateLimit property is in milliseconds, so we divide by 1000 to get seconds
+                time.sleep(self.exchange.rateLimit / 1000)
+
+            except ccxt.NetworkError as e:
+                print(f"Network error while fetching OHLCV for {symbol}: {e}. Retrying...")
+                time.sleep(5) # Wait longer before retrying network errors
+                continue # Retry the same request
+            except ccxt.ExchangeError as e:
+                print(f"Exchange error while fetching OHLCV for {symbol}: {e}")
+                # For exchange errors, it's often better to stop and report than to retry indefinitely
+                return None
+            except Exception as e:
+                print(f"An unexpected error occurred while fetching OHLCV for {symbol}: {e}")
+                return None
+
+        if not all_ohlcv:
+            print(f"No OHLCV data returned for {symbol} with timeframe {timeframe}.")
+            return pd.DataFrame(columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+
+        df = pd.DataFrame(all_ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+        df.drop_duplicates(subset=['timestamp'], keep='first', inplace=True)
+        df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
+        df.sort_values(by='timestamp', inplace=True, ascending=True)
+        
+        # It's common for exchanges (like OKX) to return the open time of the candle.
+        # For daily candles, this means 00:00 UTC of that day.
+        # The design doc mentions Beijing time (UTC+8). We'll handle timezones higher up.
+        return df
 
     def fetch_ticker_price(self, symbol, params=None):
         """
