@@ -1,7 +1,8 @@
 import ccxt
 import pandas as pd
 import time
-from datetime import datetime
+from datetime import datetime, timezone
+import logging
 
 class DataFetcher:
     """
@@ -80,7 +81,7 @@ class DataFetcher:
             print(f"Error loading markets due to exchange issue: {e}. Some features might not work.")
 
 
-    def fetch_ohlcv(self, symbol, timeframe='1d', since=None, limit=None, params=None):
+    def fetch_ohlcv(self, symbol, timeframe='1d', since=None, limit=None, params=None, fetch_all=False):
         """
         Fetches historical OHLCV (K-line) data.
 
@@ -90,6 +91,7 @@ class DataFetcher:
             since (int, optional): Timestamp in milliseconds for the earliest candle. Defaults to None.
             limit (int, optional): The maximum number of candles to fetch. Defaults to None (exchange default).
             params (dict, optional): Extra parameters to pass to the exchange API.
+            fetch_all (bool, optional): If True, fetches all available data from 'since' timestamp. Defaults to False.
 
         Returns:
             pandas.DataFrame: A DataFrame with columns ['timestamp', 'open', 'high', 'low', 'close', 'volume'],
@@ -98,6 +100,10 @@ class DataFetcher:
         if not self.exchange.has['fetchOHLCV']:
             print(f"Exchange {self.exchange_id} does not support fetching OHLCV data.")
             return None
+
+        # If fetch_all is True and since is provided, use the new method
+        if fetch_all and since is not None:
+            return self.fetch_ohlcv_all(symbol, timeframe, since, params)
 
         try:
             # ccxt returns OHLCV data as a list of lists
@@ -120,6 +126,138 @@ class DataFetcher:
         except Exception as e:
             print(f"An unexpected error occurred while fetching OHLCV for {symbol}: {e}")
         return None
+
+    def fetch_ohlcv_all(self, symbol, timeframe='1d', since=None, until=None, params=None):
+        """
+        Fetches ALL historical OHLCV data within a time range with pagination and rate limiting.
+
+        Args:
+            symbol (str): The trading symbol (e.g., 'BTC/USDT').
+            timeframe (str, optional): The timeframe for K-lines (e.g., '1m', '5m', '1h', '1d'). Defaults to '1d'.
+            since (int, optional): Timestamp in milliseconds for the earliest candle. Defaults to None.
+            until (int, optional): Timestamp in milliseconds for the latest candle. Defaults to current time.
+            params (dict, optional): Extra parameters to pass to the exchange API.
+
+        Returns:
+            pandas.DataFrame: A DataFrame with columns ['timestamp', 'open', 'high', 'low', 'close', 'volume'],
+                              or None if an error occurs.
+        """
+        if not self.exchange.has['fetchOHLCV']:
+            logging.error(f"Exchange {self.exchange_id} does not support fetching OHLCV data.")
+            return None
+
+        # Get exchange-specific rate limit (requests per second)
+        # Most exchanges have rateLimit in milliseconds between requests
+        rate_limit_ms = getattr(self.exchange, 'rateLimit', 1000)  # Default 1 second if not specified
+        rate_limit_sec = rate_limit_ms / 1000.0
+        
+        # Get the limit per request (how many candles the exchange returns at once)
+        # Common defaults: Binance=1000, OKX=100-300, others vary
+        fetch_limit = 100  # Conservative default
+        if hasattr(self.exchange, 'options') and 'fetchOHLCVLimit' in self.exchange.options:
+            fetch_limit = self.exchange.options['fetchOHLCVLimit']
+        elif self.exchange_id.lower() == 'binance':
+            fetch_limit = 1000
+        elif self.exchange_id.lower() in ['okx', 'okex']:
+            fetch_limit = 100
+        elif self.exchange_id.lower() == 'bybit':
+            fetch_limit = 200
+        
+        # If until is not specified, use current time
+        if until is None:
+            until = int(datetime.now(timezone.utc).timestamp() * 1000)
+        
+        all_ohlcv = []
+        current_since = since
+        total_fetched = 0
+        
+        logging.info(f"Starting to fetch all OHLCV data for {symbol} from {since} to {until}")
+        logging.info(f"Using fetch limit: {fetch_limit} candles per request, rate limit: {rate_limit_sec} seconds between requests")
+        
+        while True:
+            try:
+                # Fetch a batch of OHLCV data
+                logging.debug(f"Fetching batch starting from {current_since}")
+                ohlcv_batch = self.exchange.fetch_ohlcv(
+                    symbol, 
+                    timeframe, 
+                    since=current_since, 
+                    limit=fetch_limit, 
+                    params=params or {}
+                )
+                
+                if not ohlcv_batch:
+                    logging.info(f"No more data returned. Total candles fetched: {total_fetched}")
+                    break
+                
+                # Filter out candles beyond 'until' timestamp
+                filtered_batch = [candle for candle in ohlcv_batch if candle[0] <= until]
+                
+                if not filtered_batch:
+                    logging.info(f"All fetched candles are beyond 'until' timestamp. Stopping.")
+                    break
+                
+                all_ohlcv.extend(filtered_batch)
+                total_fetched += len(filtered_batch)
+                
+                # Check if we've reached the end
+                if len(ohlcv_batch) < fetch_limit:
+                    logging.info(f"Received fewer candles ({len(ohlcv_batch)}) than limit ({fetch_limit}). Reached the end.")
+                    break
+                
+                # Check if the last candle is beyond 'until'
+                if ohlcv_batch[-1][0] >= until:
+                    logging.info(f"Reached or exceeded 'until' timestamp. Total candles fetched: {total_fetched}")
+                    break
+                
+                # Update current_since to the timestamp of the last candle + 1ms
+                # This ensures we don't fetch the same candle twice
+                current_since = ohlcv_batch[-1][0] + 1
+                
+                # Rate limiting - sleep between requests
+                logging.debug(f"Sleeping for {rate_limit_sec} seconds (rate limit)")
+                time.sleep(rate_limit_sec)
+                
+            except ccxt.RateLimitExceeded as e:
+                # If we still hit rate limit, increase sleep time
+                wait_time = rate_limit_sec * 2
+                logging.warning(f"Rate limit exceeded. Waiting {wait_time} seconds before retry. Error: {e}")
+                time.sleep(wait_time)
+                continue
+                
+            except ccxt.NetworkError as e:
+                logging.error(f"Network error while fetching OHLCV for {symbol}: {e}")
+                # Retry with exponential backoff
+                wait_time = min(rate_limit_sec * 4, 60)  # Max 60 seconds
+                logging.info(f"Retrying after {wait_time} seconds...")
+                time.sleep(wait_time)
+                continue
+                
+            except ccxt.ExchangeError as e:
+                logging.error(f"Exchange error while fetching OHLCV for {symbol}: {e}")
+                return None
+                
+            except Exception as e:
+                logging.error(f"Unexpected error while fetching OHLCV for {symbol}: {e}")
+                return None
+        
+        if not all_ohlcv:
+            logging.warning(f"No OHLCV data fetched for {symbol} with timeframe {timeframe}")
+            return pd.DataFrame(columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+        
+        # Convert to DataFrame
+        df = pd.DataFrame(all_ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+        df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
+        
+        # Remove any duplicate timestamps (shouldn't happen but just in case)
+        df = df.drop_duplicates(subset=['timestamp'], keep='first')
+        
+        # Sort by timestamp
+        df = df.sort_values('timestamp').reset_index(drop=True)
+        
+        logging.info(f"Successfully fetched {len(df)} candles for {symbol} from {df['timestamp'].min()} to {df['timestamp'].max()}")
+        
+        return df
 
     def fetch_ticker_price(self, symbol, params=None):
         """

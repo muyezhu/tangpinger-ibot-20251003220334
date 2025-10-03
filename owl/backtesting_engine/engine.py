@@ -166,11 +166,12 @@ class BacktestingEngine:
 
         # Fetch data
         try:
-            # We'll assume limit is handled by the fetcher or we fetch all and filter later
+            # Fetch all data from start_date using the new fetch_all parameter
             self.historical_data = self.data_fetcher.fetch_ohlcv(
                 symbol=symbol,
                 timeframe=timeframe,
-                since=since_timestamp
+                since=since_timestamp,
+                fetch_all=True  # This will fetch all available data from start_date
             )
         except Exception as e:
             print(f"Error during data fetching: {e}")
