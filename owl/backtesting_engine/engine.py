@@ -158,9 +158,13 @@ class BacktestingEngine:
             print(f"Warning: Unknown order type '{order_type}'. Must be 'BUY' or 'SELL'.")
             return False
 
-    def run_backtest(self):
+    def run_backtest(self, force_fetch=False):
         """
         Runs the backtesting simulation.
+
+        Args:
+            force_fetch (bool, optional): When True, bypasses cached market data and
+                forces a fresh download from the exchange.
         """
         print("Starting backtest run...")
 
@@ -200,7 +204,8 @@ class BacktestingEngine:
             self.daily_historical_data = self.data_fetcher.fetch_ohlcv(
                 symbol=symbol,
                 timeframe='1d', # Explicitly '1d'
-                since=since_timestamp
+                since=since_timestamp,
+                force_fetch=force_fetch
             )
         except Exception as e:
             print(f"Error during DAILY data fetching: {e}")
@@ -216,7 +221,8 @@ class BacktestingEngine:
             self.hourly_historical_data = self.data_fetcher.fetch_ohlcv(
                 symbol=symbol,
                 timeframe='1h', # Explicitly '1h'
-                since=since_timestamp # Use the same 'since' timestamp
+                since=since_timestamp, # Use the same 'since' timestamp
+                force_fetch=force_fetch
             )
         except Exception as e:
             print(f"Error during HOURLY data fetching: {e}")

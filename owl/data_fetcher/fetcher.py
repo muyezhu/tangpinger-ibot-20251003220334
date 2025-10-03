@@ -1,13 +1,14 @@
 import ccxt
+import hashlib
+import json
 import pandas as pd
-import time
-from datetime import datetime
+from pathlib import Path
 
 class DataFetcher:
     """
     Handles fetching market data from an exchange using ccxt.
     """
-    def __init__(self, api_key=None, secret_key=None, password=None, exchange_id='okx', is_sandbox_mode=False, proxy_url=None, proxy_type=None):
+    def __init__(self, api_key=None, secret_key=None, password=None, exchange_id='okx', is_sandbox_mode=False, proxy_url=None, proxy_type=None, cache_dir=".cache"):
         """
         Initializes the DataFetcher.
 
@@ -19,8 +20,15 @@ class DataFetcher:
             is_sandbox_mode (bool, optional): Whether to use the exchange's sandbox/testnet.
             proxy_url (str, optional): URL of the proxy server (e.g., 'http://user:pass@host:port', 'socks5h://user:pass@host:port').
             proxy_type (str, optional): Type of the proxy (e.g., 'http', 'socks5', 'socks5h'). Note: often part of proxy_url.
+            cache_dir (str or Path, optional): Directory path for storing cached OHLCV data. Defaults to '.cache'.
         """
         self.exchange_id = exchange_id
+        self.cache_dir = Path(cache_dir)
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            print(f"Warning: Unable to create cache directory at {self.cache_dir}: {e}")
+            # Proceed without raising to allow fetching without caching
         try:
             exchange_class = getattr(ccxt, exchange_id)
         except AttributeError:
@@ -81,7 +89,23 @@ class DataFetcher:
             print(f"Error loading markets due to exchange issue: {e}. Some features might not work.")
 
 
-    def fetch_ohlcv(self, symbol, timeframe='1d', since=None, limit=None, params=None):
+    def _ohlcv_cache_path(self, symbol, timeframe, since, limit, params):
+        key_data = {
+            'exchange_id': self.exchange_id,
+            'symbol': symbol,
+            'timeframe': timeframe,
+            'since': since,
+            'limit': limit,
+            'params': params or {},
+        }
+        try:
+            key_json = json.dumps(key_data, sort_keys=True, default=str)
+        except TypeError:
+            key_json = json.dumps({k: str(v) for k, v in key_data.items()}, sort_keys=True)
+        cache_hash = hashlib.md5(key_json.encode('utf-8')).hexdigest()
+        return self.cache_dir / f"ohlcv_{cache_hash}.csv"
+
+    def fetch_ohlcv(self, symbol, timeframe='1d', since=None, limit=None, params=None, force_fetch=False):
         """
         Fetches historical OHLCV (K-line) data.
 
@@ -106,6 +130,7 @@ class DataFetcher:
                                    If 'since' is None, this is the limit for recent data.
                                    Defaults to None (exchange default for recent, all for historical).
             params (dict, optional): Extra parameters to pass to the exchange API.
+            force_fetch (bool, optional): If True, bypasses the local cache and fetches fresh data from the exchange.
 
         Returns:
             pandas.DataFrame: A DataFrame with columns ['timestamp', 'open', 'high', 'low', 'close', 'volume'],
@@ -117,6 +142,14 @@ class DataFetcher:
             return None
 
         try:
+            cache_file = self._ohlcv_cache_path(symbol, timeframe, since, limit, params)
+            if not force_fetch and cache_file.exists():
+                try:
+                    cached_df = pd.read_csv(cache_file, parse_dates=['timestamp'])
+                    return cached_df
+                except Exception as cache_err:
+                    print(f"Warning: Failed to load cached OHLCV data from {cache_file}: {cache_err}. Fetching from exchange.")
+
             timeframe_duration_ms = self.exchange.parse_timeframe(timeframe) * 1000
             all_ohlcv_data = [] # Initialize here for broader scope
 
@@ -191,6 +224,11 @@ class DataFetcher:
             # However, if 'since' was used, slicing is already done.
             if since is None and limit is not None and len(df) > limit:
                  df = df.head(limit)
+
+            try:
+                df.to_csv(cache_file, index=False)
+            except Exception as cache_write_err:
+                print(f"Warning: Failed to write OHLCV cache to {cache_file}: {cache_write_err}")
 
             return df
 

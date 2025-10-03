@@ -69,6 +69,8 @@ To run a backtest simulation of the trading strategy using historical data:
     \`\`\`bash
     poetry run python owl/main.py --mode backtest
     \`\`\`
+    Historical OHLCV data fetched during backtesting is cached in the `.cache` directory using the request parameters as part of the cache key.
+    Reuse the cached data by default, or add the `--force-fetch` flag to the commands above to download fresh candles from the exchange.
 
 The backtesting engine will then simulate the strategy based on your configuration and output the results.
 

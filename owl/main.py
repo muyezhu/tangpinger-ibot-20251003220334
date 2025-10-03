@@ -16,6 +16,11 @@ def main():
         default='backtest', # Default to backtest mode
         help="Operating mode: 'backtest' for backtesting, 'trade' for live trading."
     )
+    parser.add_argument(
+        "--force-fetch",
+        action="store_true",
+        help="Force fetching market data from the exchange even if cached data is available.",
+    )
     args = parser.parse_args()
 
     print("Loading configuration...")
@@ -107,7 +112,7 @@ def main():
 
             # Run Backtest
             print("Running backtest simulation...")
-            backtest_engine.run_backtest()
+            backtest_engine.run_backtest(force_fetch=args.force_fetch)
 
         except ValueError as ve: # Catch config validation errors from engine/components
             print(f"Configuration or setup error during backtesting initialization: {ve}")

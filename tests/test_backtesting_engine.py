@@ -113,7 +113,7 @@ class TestBacktestingEngineBehavior(unittest.TestCase): # Renamed for broader sc
         # Ensure data is sorted by timestamp if any manual additions happened out of order
         self.sample_hourly_ohlcv_data = self.sample_hourly_ohlcv_data.sort_values('timestamp').reset_index(drop=True)
 
-        def mock_fetch_ohlcv_se(symbol, timeframe, since, limit=None, params=None):
+        def mock_fetch_ohlcv_se(symbol, timeframe, since, limit=None, params=None, force_fetch=False):
             # print(f"Mock fetch_ohlcv called with: timeframe={timeframe}, since={since}") # For debugging tests
             if timeframe == '1d':
                 # Filter daily data by since, similar to how engine might if 'since' was for daily
@@ -359,7 +359,7 @@ class TestBacktestingEngineBehavior(unittest.TestCase): # Renamed for broader sc
             temp_hourly_data = pd.concat([temp_hourly_data, new_fallback_row]).sort_values('timestamp').reset_index(drop=True)
 
         # Update DataFetcher mock to use this temporary hourly data
-        def temp_mock_fetch_ohlcv_se(symbol, timeframe, since, limit=None, params=None):
+        def temp_mock_fetch_ohlcv_se(symbol, timeframe, since, limit=None, params=None, force_fetch=False):
             if timeframe == '1d':
                 daily_data_copy = self.sample_daily_ohlcv_data.copy()
                 if since is not None:
@@ -435,7 +435,7 @@ class TestBacktestingEngineBehavior(unittest.TestCase): # Renamed for broader sc
         ]
 
         # Update DataFetcher mock to use this temporary hourly data for this test only
-        def temp_fetch_ohlcv_for_daily_fallback(symbol, timeframe, since, limit=None, params=None):
+        def temp_fetch_ohlcv_for_daily_fallback(symbol, timeframe, since, limit=None, params=None, force_fetch=False):
             if timeframe == '1d':
                 daily_data_copy = self.sample_daily_ohlcv_data.copy()
                 if since is not None:

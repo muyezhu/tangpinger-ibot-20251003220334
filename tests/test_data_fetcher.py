@@ -1,8 +1,10 @@
 # tests/test_data_fetcher.py
+import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 import pandas as pd
-from datetime import datetime
 
 # Adjust import path as necessary if your project structure is different
 # Assuming 'owl' is a top-level package and this test file is in tests/
@@ -28,13 +30,15 @@ class TestDataFetcherFetchOHLCV(unittest.TestCase):
         self.mock_ccxt_exchange_class = self.exchange_patcher.start() # Start patcher
 
         # Initialize DataFetcher, it will use the patched exchange class
-        self.fetcher = DataFetcher(exchange_id='okx')
+        self.temp_cache_dir = tempfile.mkdtemp()
+        self.fetcher = DataFetcher(exchange_id='okx', cache_dir=self.temp_cache_dir)
         # Crucially, ensure the fetcher instance uses our fully mocked exchange object
         self.fetcher.exchange = self.mock_exchange_instance
 
 
     def tearDown(self):
         self.exchange_patcher.stop() # Stop patcher
+        shutil.rmtree(self.temp_cache_dir)
 
     def test_fetch_ohlcv_exchange_does_not_support(self):
         self.fetcher.exchange.has['fetchOHLCV'] = False # Modify the mock directly
@@ -85,7 +89,7 @@ class TestDataFetcherFetchOHLCV(unittest.TestCase):
 
         df = self.fetcher.fetch_ohlcv(symbol="BTC/USDT", timeframe='1m', since=start_ts)
 
-        self.assertEqual(self.fetcher.exchange.fetch_ohlcv.call_count, 3)
+        self.assertEqual(self.fetcher.exchange.fetch_ohlcv.call_count, 2)
         self.assertEqual(len(df), 150)
         for i in range(150):
             expected_ts = pd.to_datetime(start_ts + i * self.timeframe_ms, unit='ms')
@@ -148,7 +152,7 @@ class TestDataFetcherFetchOHLCV(unittest.TestCase):
         self.fetcher.exchange.fetch_ohlcv = MagicMock(side_effect=fetch_ohlcv_side_effect)
         df = self.fetcher.fetch_ohlcv(symbol="BTC/USDT", timeframe='1m', since=start_ts, limit=user_limit)
         
-        self.assertEqual(self.fetcher.exchange.fetch_ohlcv.call_count, 3)
+        self.assertEqual(self.fetcher.exchange.fetch_ohlcv.call_count, 2)
         self.assertEqual(len(df), 120)
 
     def test_fetch_ohlcv_no_data_returned_with_since(self):
@@ -181,6 +185,37 @@ class TestDataFetcherFetchOHLCV(unittest.TestCase):
         self.fetcher.exchange.fetch_ohlcv.assert_called_once_with("BTC/USDT", '1m', None, 0, {})
         self.assertTrue(df.empty)
         self.assertEqual(list(df.columns), ['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+
+    def test_fetch_ohlcv_reads_from_cache(self):
+        mock_data = create_mock_ohlcv_candles(start_ts=1672531200000, timeframe_ms=self.timeframe_ms, count=3)
+        self.fetcher.exchange.fetch_ohlcv = MagicMock(return_value=mock_data)
+
+        df_first = self.fetcher.fetch_ohlcv(symbol="BTC/USDT", timeframe='1m', since=1672531200000)
+        self.assertEqual(self.fetcher.exchange.fetch_ohlcv.call_count, 1)
+
+        cache_files = os.listdir(self.temp_cache_dir)
+        self.assertEqual(len(cache_files), 1)
+
+        self.fetcher.exchange.fetch_ohlcv.reset_mock()
+
+        df_second = self.fetcher.fetch_ohlcv(symbol="BTC/USDT", timeframe='1m', since=1672531200000)
+        self.fetcher.exchange.fetch_ohlcv.assert_not_called()
+        pd.testing.assert_frame_equal(df_first, df_second)
+
+    def test_fetch_ohlcv_force_fetch_ignores_cache(self):
+        mock_data = create_mock_ohlcv_candles(start_ts=1672531200000, timeframe_ms=self.timeframe_ms, count=2)
+        self.fetcher.exchange.fetch_ohlcv = MagicMock(return_value=mock_data)
+
+        self.fetcher.fetch_ohlcv(symbol="BTC/USDT", timeframe='1m', since=1672531200000)
+        self.fetcher.exchange.fetch_ohlcv.assert_called_once()
+
+        self.fetcher.exchange.fetch_ohlcv.reset_mock()
+        new_mock_data = create_mock_ohlcv_candles(start_ts=1672531200000, timeframe_ms=self.timeframe_ms, count=4)
+        self.fetcher.exchange.fetch_ohlcv.return_value = new_mock_data
+
+        df_force = self.fetcher.fetch_ohlcv(symbol="BTC/USDT", timeframe='1m', since=1672531200000, force_fetch=True)
+        self.fetcher.exchange.fetch_ohlcv.assert_called_once()
+        self.assertEqual(len(df_force), 4)
 
 if __name__ == '__main__':
     unittest.main(argv=['first-arg-is-ignored'], exit=False)

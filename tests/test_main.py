@@ -21,6 +21,7 @@ class TestMainSignalGeneratorInstantiation(unittest.TestCase):
         # Setup mock for command line arguments
         mock_args = MagicMock()
         mock_args.mode = 'backtest'
+        mock_args.force_fetch = False
         mock_parse_args.return_value = mock_args
 
         # Setup mock for load_config
@@ -71,6 +72,7 @@ class TestMainSignalGeneratorInstantiation(unittest.TestCase):
         self.assertEqual(kwargs.get('n_day_high_period'), 20)
         self.assertEqual(kwargs.get('buy_window_start_time_str'), "15:45")
         self.assertEqual(kwargs.get('buy_window_end_time_str'), "16:05")
+        mock_engine_instance.run_backtest.assert_called_once_with(force_fetch=False)
 
     @patch('owl.main.load_config')
     @patch('argparse.ArgumentParser.parse_args')
@@ -80,6 +82,7 @@ class TestMainSignalGeneratorInstantiation(unittest.TestCase):
 
         mock_args = MagicMock()
         mock_args.mode = 'backtest'
+        mock_args.force_fetch = False
         mock_parse_args.return_value = mock_args
 
         # Config missing 'buy_check_time'
@@ -110,6 +113,7 @@ class TestMainSignalGeneratorInstantiation(unittest.TestCase):
 
         mock_args = MagicMock()
         mock_args.mode = 'backtest'
+        mock_args.force_fetch = False
         mock_parse_args.return_value = mock_args
 
         sample_config_missing_key = {
