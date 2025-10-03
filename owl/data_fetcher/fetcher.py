@@ -2,6 +2,12 @@ import ccxt
 import pandas as pd
 import time
 from datetime import datetime
+import os
+from pathlib import Path
+import logging
+
+# Configure logging
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
 class DataFetcher:
     """
@@ -81,9 +87,9 @@ class DataFetcher:
             print(f"Error loading markets due to exchange issue: {e}. Some features might not work.")
 
 
-    def fetch_ohlcv(self, symbol, timeframe='1d', since=None, limit=None, params=None):
+    def fetch_ohlcv(self, symbol, timeframe='1d', since=None, limit=None, params=None, force_fetch=False):
         """
-        Fetches historical OHLCV (K-line) data.
+        Fetches historical OHLCV (K-line) data, with caching support.
 
         If 'since' is provided, the function will attempt to fetch all available OHLCV data
         starting from the 'since' timestamp up to the most recent data, making multiple
@@ -106,16 +112,45 @@ class DataFetcher:
                                    If 'since' is None, this is the limit for recent data.
                                    Defaults to None (exchange default for recent, all for historical).
             params (dict, optional): Extra parameters to pass to the exchange API.
+            force_fetch (bool, optional): If True, forces fetching from the exchange, ignoring any cached data. Defaults to False.
 
         Returns:
             pandas.DataFrame: A DataFrame with columns ['timestamp', 'open', 'high', 'low', 'close', 'volume'],
                               with 'timestamp' as datetime objects (UTC). Returns an empty DataFrame if
                               no data is found, or None if an error occurs that prevents data retrieval.
         """
+        # --- Caching Logic ---
+        # Define cache directory at the project root
+        cache_dir = Path(__file__).resolve().parent.parent.parent / '.cache'
+        cache_dir.mkdir(exist_ok=True)
+
+        # Sanitize symbol for filename
+        sanitized_symbol = symbol.replace('/', '-')
+        # Handle None for since and limit in filename
+        since_str = str(since) if since is not None else 'latest'
+        limit_str = str(limit) if limit is not None else 'default'
+        cache_filename = f"{sanitized_symbol}_{timeframe}_{since_str}_{limit_str}.parquet"
+        cache_filepath = cache_dir / cache_filename
+
+        # If not forcing fetch, try to load from cache
+        if not force_fetch:
+            if cache_filepath.exists():
+                try:
+                    logging.info(f"Loading cached OHLCV data from {cache_filepath}")
+                    df_cached = pd.read_parquet(cache_filepath)
+                    # Ensure timestamp column is in the correct format after reading from cache
+                    if 'timestamp' in df_cached.columns and not pd.api.types.is_datetime64_any_dtype(df_cached['timestamp']):
+                         df_cached['timestamp'] = pd.to_datetime(df_cached['timestamp'])
+                    return df_cached
+                except Exception as e:
+                    logging.error(f"Failed to load or parse cache file {cache_filepath}: {e}. Refetching.")
+
+        # --- Fetching Logic ---
         if not self.exchange.has['fetchOHLCV']:
-            print(f"Exchange {self.exchange_id} does not support fetching OHLCV data.")
+            logging.error(f"Exchange {self.exchange_id} does not support fetching OHLCV data.")
             return None
 
+        logging.info(f"Fetching OHLCV data for {symbol} from {self.exchange_id} (force_fetch={force_fetch})")
         try:
             timeframe_duration_ms = self.exchange.parse_timeframe(timeframe) * 1000
             all_ohlcv_data = [] # Initialize here for broader scope
@@ -191,6 +226,13 @@ class DataFetcher:
             # However, if 'since' was used, slicing is already done.
             if since is None and limit is not None and len(df) > limit:
                  df = df.head(limit)
+            
+            # --- Save to Cache ---
+            try:
+                df.to_parquet(cache_filepath)
+                logging.info(f"Saved OHLCV data to cache: {cache_filepath}")
+            except Exception as e:
+                logging.error(f"Failed to save cache file to {cache_filepath}: {e}")
 
             return df
 
@@ -339,12 +381,43 @@ if __name__ == "__main__":
         print(f"\n--- Testing fetch_ohlcv ({test_symbol}, 1d, last 5 candles for {EXCHANGE_ID}) ---")
         # To get the last N candles, we don't set 'since'. 'limit' gives recent ones.
         # For specific historical data, 'since' is timestamp in ms.
-        ohlcv_data = fetcher.fetch_ohlcv(symbol=test_symbol, timeframe='1d', limit=5)
-        if ohlcv_data is not None and not ohlcv_data.empty:
-            print("OHLCV Data:")
-            print(ohlcv_data.head())
+        
+        # --- Test Caching ---
+        print("\n--- Testing Caching Logic ---")
+        
+        # 1. First fetch (should download and cache)
+        print("\n1. First fetch (should download and cache):")
+        start_time = time.time()
+        ohlcv_data_first = fetcher.fetch_ohlcv(symbol=test_symbol, timeframe='1d', limit=5)
+        end_time = time.time()
+        if ohlcv_data_first is not None and not ohlcv_data_first.empty:
+            print(f"Fetched {len(ohlcv_data_first)} records in {end_time - start_time:.2f} seconds.")
+            print(ohlcv_data_first.head())
         else:
             print(f"Could not fetch OHLCV data for {test_symbol} or data was empty.")
+
+        # 2. Second fetch (should load from cache)
+        print("\n2. Second fetch (should be faster, from cache):")
+        start_time = time.time()
+        ohlcv_data_cached = fetcher.fetch_ohlcv(symbol=test_symbol, timeframe='1d', limit=5)
+        end_time = time.time()
+        if ohlcv_data_cached is not None and not ohlcv_data_cached.empty:
+            print(f"Fetched {len(ohlcv_data_cached)} records in {end_time - start_time:.2f} seconds.")
+            print(ohlcv_data_cached.head())
+        else:
+            print(f"Could not fetch OHLCV data for {test_symbol} from cache.")
+
+        # 3. Third fetch (force fetch, should bypass cache)
+        print("\n3. Third fetch (forcing re-download):")
+        start_time = time.time()
+        ohlcv_data_forced = fetcher.fetch_ohlcv(symbol=test_symbol, timeframe='1d', limit=5, force_fetch=True)
+        end_time = time.time()
+        if ohlcv_data_forced is not None and not ohlcv_data_forced.empty:
+            print(f"Fetched {len(ohlcv_data_forced)} records in {end_time - start_time:.2f} seconds.")
+            print(ohlcv_data_forced.head())
+        else:
+            print(f"Could not force fetch OHLCV data for {test_symbol}.")
+
 
         # Test fetch_ticker_price
         print(f"\n--- Testing fetch_ticker_price ({test_symbol} for {EXCHANGE_ID}) ---")
