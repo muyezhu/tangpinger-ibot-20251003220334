@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 CONFIG_FILE_NAME = "config.toml"
+LOCAL_CONFIG_FILE_NAME = "config.local.toml"
 # Assuming the script is run from the root of the project or owl/main.py is the entry point
 # Adjust if necessary, e.g., if scripts are run from within module directories
 CONFIG_FILE_PATH = Path(__file__).resolve().parent.parent / CONFIG_FILE_NAME # Should point to project root/config.toml
@@ -23,6 +24,7 @@ CONFIG_FILE_PATH = Path(__file__).resolve().parent.parent / CONFIG_FILE_NAME # S
 # and Path(__file__).parent.parent.parent is the project root.
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+LOCAL_CONFIG_FILE_PATH = PROJECT_ROOT / LOCAL_CONFIG_FILE_NAME
 CONFIG_FILE_PATH = PROJECT_ROOT / CONFIG_FILE_NAME
 
 
@@ -42,14 +44,17 @@ def load_config():
     Raises:
         ConfigError: If the config file is not found or cannot be parsed.
     """
-    if not CONFIG_FILE_PATH.exists():
+    # Prefer a local override configuration when available
+    config_path = LOCAL_CONFIG_FILE_PATH if LOCAL_CONFIG_FILE_PATH.exists() else CONFIG_FILE_PATH
+
+    if not config_path.exists():
         raise ConfigError(
-            f"Configuration file '{CONFIG_FILE_NAME}' not found at {CONFIG_FILE_PATH}. "
+            "Configuration file not found. Expected 'config.local.toml' or 'config.toml' in the project root. "
             f"Please copy 'config.example.toml' to '{CONFIG_FILE_NAME}' and fill in your details."
         )
 
     try:
-        with open(CONFIG_FILE_PATH, 'r') as f:
+        with open(config_path, 'r') as f:
             config = toml.load(f)
 
         # Ensure strategy section and its specific keys exist with defaults
@@ -60,9 +65,9 @@ def load_config():
 
         return config
     except toml.TomlDecodeError as e:
-        raise ConfigError(f"Error decoding '{CONFIG_FILE_NAME}': {e}")
+        raise ConfigError(f"Error decoding '{config_path.name}': {e}")
     except Exception as e:
-        raise ConfigError(f"An unexpected error occurred while loading '{CONFIG_FILE_NAME}': {e}")
+        raise ConfigError(f"An unexpected error occurred while loading '{config_path.name}': {e}")
 
 # Example of how to use it (optional, for testing within this file)
 if __name__ == "__main__":

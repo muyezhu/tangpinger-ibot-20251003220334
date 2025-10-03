@@ -3,6 +3,7 @@ import pandas as pd
 from datetime import datetime
 import time
 import pytz
+import re
 
 # Assuming DataFetcher is in owl.data_fetcher.fetcher
 # from owl.data_fetcher.fetcher import DataFetcher # Placeholder if direct type hint is needed
@@ -565,8 +566,15 @@ class BacktestingEngine:
             try:
                 portfolio_df['timestamp'] = pd.to_datetime(portfolio_df['timestamp'])
 
-                plot_output_path = "backtest_equity_curve.png"
-                # In a more advanced setup, output_path could be derived from config or include a timestamp
+                bt_config = self.config.get('backtesting', {})
+
+                def _sanitize_filename_part(value: str) -> str:
+                    return re.sub(r"[^A-Za-z0-9_-]", "-", value) if value else "unknown"
+
+                start_label = _sanitize_filename_part(str(bt_config.get('start_date', 'unknown')))
+                end_label = _sanitize_filename_part(str(bt_config.get('end_date', 'unknown')))
+
+                plot_output_path = f"backtest_equity_curve_{start_label}_{end_label}.png"
 
                 plot_success = plot_equity_curve(
                     portfolio_history_df=portfolio_df,
