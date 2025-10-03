@@ -30,7 +30,6 @@ class DataFetcher:
             'apiKey': api_key,
             'secret': secret_key,
             'password': password,
-            'verbose': False, # Ensure this is False or commented out for non-debug runs
         }
         # Remove None values from config as ccxt expects them to be absent if not used
         config = {k: v for k, v in config.items() if v is not None}
@@ -42,7 +41,6 @@ class DataFetcher:
             }
             config['aiohttp_proxy'] = proxy_url      # For async (aiohttp)
             config['requests_proxy'] = proxies_dict  # For sync (requests)
-            config['proxies'] = proxies_dict         # Generic/fallback for ccxt
             # proxy_type is noted, but ccxt usually derives type from proxy_url scheme (e.g. socks5h://)
             # If specific handling for proxy_type is needed for ccxt, it would be added here.
 
@@ -80,7 +78,7 @@ class DataFetcher:
             print(f"Error loading markets due to exchange issue: {e}. Some features might not work.")
 
 
-    def fetch_ohlcv(self, symbol, timeframe='1d', since=None, limit=None, params=None):
+    def fetch_ohlcv(self, symbol, timeframe='1d', since=None, limit=None, params=None, until=None):
         """
         Fetches historical OHLCV (K-line) data.
 
@@ -90,6 +88,7 @@ class DataFetcher:
             since (int, optional): Timestamp in milliseconds for the earliest candle. Defaults to None.
             limit (int, optional): The maximum number of candles to fetch. Defaults to None (exchange default).
             params (dict, optional): Extra parameters to pass to the exchange API.
+            until (int, optional): Timestamp in milliseconds indicating the latest candle to fetch.
 
         Returns:
             pandas.DataFrame: A DataFrame with columns ['timestamp', 'open', 'high', 'low', 'close', 'volume'],
@@ -100,19 +99,81 @@ class DataFetcher:
             return None
 
         try:
-            # ccxt returns OHLCV data as a list of lists
-            ohlcv = self.exchange.fetch_ohlcv(symbol, timeframe, since, limit, params or {})
-            if not ohlcv:
+            fetch_params = params.copy() if params else {}
+
+            # Determine per-request limit. If limit is provided, treat it as the total number
+            # of candles requested. Otherwise, fall back to the exchange default (commonly 100).
+            exchange_default_limit = getattr(self.exchange, 'limit', {}).get('fetchOHLCV') if hasattr(self.exchange, 'limit') else None
+            per_request_limit = limit or exchange_default_limit or 100
+
+            timeframe_in_ms = None
+            try:
+                timeframe_in_ms = self.exchange.parse_timeframe(timeframe) * 1000
+            except Exception:
+                # parse_timeframe might fail for custom timeframes; fallback to None which skips since increment
+                timeframe_in_ms = None
+
+            all_ohlcv = []
+            total_fetched = 0
+            next_since = since
+
+            rate_limit_seconds = 0
+            try:
+                rate_limit_seconds = getattr(self.exchange, 'rateLimit', 0) / 1000
+            except Exception:
+                rate_limit_seconds = 0
+
+            while True:
+                remaining_limit = None
+                if limit is not None:
+                    remaining_limit = limit - total_fetched
+                    if remaining_limit <= 0:
+                        break
+                    current_limit = min(per_request_limit, remaining_limit)
+                else:
+                    current_limit = per_request_limit
+
+                ohlcv_batch = self.exchange.fetch_ohlcv(symbol, timeframe, next_since, current_limit, fetch_params)
+
+                if not ohlcv_batch:
+                    break
+
+                all_ohlcv.extend(ohlcv_batch)
+                total_fetched += len(ohlcv_batch)
+
+                last_timestamp = ohlcv_batch[-1][0]
+
+                if until is not None and last_timestamp >= until:
+                    break
+
+                # Stop if we received fewer records than requested, implying there's no more data
+                if len(ohlcv_batch) < current_limit:
+                    break
+
+                if timeframe_in_ms is None:
+                    # Without timeframe information we cannot reliably advance, so break to avoid infinite loop
+                    break
+
+                next_since = last_timestamp + timeframe_in_ms
+
+                if rate_limit_seconds:
+                    time.sleep(rate_limit_seconds)
+
+            if not all_ohlcv:
                 print(f"No OHLCV data returned for {symbol} with timeframe {timeframe}.")
                 return pd.DataFrame(columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
 
+            df = pd.DataFrame(all_ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+            df.drop_duplicates(subset='timestamp', keep='last', inplace=True)
 
-            df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+            if until is not None:
+                df = df[df['timestamp'] <= until]
+
             df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
             # It's common for exchanges (like OKX) to return the open time of the candle.
             # For daily candles, this means 00:00 UTC of that day.
             # The design doc mentions Beijing time (UTC+8). We'll handle timezones higher up.
-            return df
+            return df.reset_index(drop=True)
         except ccxt.NetworkError as e:
             print(f"Network error while fetching OHLCV for {symbol}: {e}")
         except ccxt.ExchangeError as e:
