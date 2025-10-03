@@ -161,15 +161,35 @@ class BacktestingEngine:
             print(f"Error processing start_date '{start_date_str}': {e}")
             return
 
-        print(f"Fetching historical data for {symbol} ({timeframe}) since {start_date_str} (Timestamp: {since_timestamp}ms UTC)...")
+        # Process end_date if provided
+        end_date_str = bt_config.get('end_date')
+        until_timestamp = None
+        if end_date_str:
+            try:
+                # Convert end_date to POSIX timestamp in milliseconds
+                dt_object_naive = datetime.strptime(end_date_str, "%Y-%m-%d")
+                dt_object_utc = pytz.utc.localize(dt_object_naive)
+                until_timestamp = int(dt_object_utc.timestamp() * 1000)
+            except ValueError as e:
+                print(f"Error: Invalid date format for end_date '{end_date_str}'. Expected YYYY-MM-DD. Details: {e}")
+                return
+            except Exception as e:
+                print(f"Error processing end_date '{end_date_str}': {e}")
+                return
+
+        if until_timestamp:
+            print(f"Fetching historical data for {symbol} ({timeframe}) from {start_date_str} to {end_date_str}...")
+        else:
+            print(f"Fetching historical data for {symbol} ({timeframe}) since {start_date_str}...")
 
         # Fetch data
         try:
-            # We'll assume limit is handled by the fetcher or we fetch all and filter later
+            # Fetch all data within the time range
             self.historical_data = self.data_fetcher.fetch_ohlcv(
                 symbol=symbol,
                 timeframe=timeframe,
-                since=since_timestamp
+                since=since_timestamp,
+                until=until_timestamp
             )
         except Exception as e:
             print(f"Error during data fetching: {e}")
@@ -178,11 +198,10 @@ class BacktestingEngine:
         # Process fetched data
         if self.historical_data is None or self.historical_data.empty:
             # Error message already printed by fetch_ohlcv or previous checks
-            print(f"No data fetched for {symbol} ({timeframe}) since {start_date_str}. Backtest cannot proceed.")
+            print(f"No data fetched for {symbol} ({timeframe}) for the specified date range. Backtest cannot proceed.")
             return
 
-        # Implement end_date filtering
-        end_date_str = bt_config.get('end_date')
+        # Additional end_date filtering (in case fetcher didn't apply it perfectly)
         if end_date_str:
             try:
                 # Convert end_date_str to a timezone-aware Timestamp (UTC)

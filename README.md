@@ -14,6 +14,7 @@ Trading cryptocurrencies involves significant risk. This bot is provided for edu
 - Dry-run mode for testing without real funds.
 - Backtesting engine to evaluate strategy performance on historical data.
 - Modular design.
+- Efficient historical data fetching with automatic pagination for large date ranges.
 
 ## Setup
 
@@ -75,6 +76,9 @@ The backtesting engine will then simulate the strategy based on your configurati
 ## Modules
 
 -   **Data Fetcher:** Fetches market data from OKX.
+    -   Supports automatic pagination when fetching large historical datasets
+    -   Handles exchange-specific rate limiting  
+    -   Can fetch all available data within a specified date range
 -   **Signal Generator:** Generates trading signals based on the strategy.
 -   **Order Executor:** Executes trades on OKX (or simulates in dry-run).
 -   **Position Manager:** Manages current trading positions.

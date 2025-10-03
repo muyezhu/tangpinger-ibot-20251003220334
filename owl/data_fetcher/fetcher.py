@@ -80,7 +80,7 @@ class DataFetcher:
             print(f"Error loading markets due to exchange issue: {e}. Some features might not work.")
 
 
-    def fetch_ohlcv(self, symbol, timeframe='1d', since=None, limit=None, params=None):
+    def fetch_ohlcv(self, symbol, timeframe='1d', since=None, limit=None, until=None, params=None):
         """
         Fetches historical OHLCV (K-line) data.
 
@@ -89,6 +89,9 @@ class DataFetcher:
             timeframe (str, optional): The timeframe for K-lines (e.g., '1m', '5m', '1h', '1d'). Defaults to '1d'.
             since (int, optional): Timestamp in milliseconds for the earliest candle. Defaults to None.
             limit (int, optional): The maximum number of candles to fetch. Defaults to None (exchange default).
+                                  If since is provided but limit is None, fetches all data from since to now/until.
+            until (int, optional): Timestamp in milliseconds for the latest candle. Defaults to None (current time).
+                                   Only used when fetching all data (since is provided but limit is None).
             params (dict, optional): Extra parameters to pass to the exchange API.
 
         Returns:
@@ -100,19 +103,79 @@ class DataFetcher:
             return None
 
         try:
-            # ccxt returns OHLCV data as a list of lists
-            ohlcv = self.exchange.fetch_ohlcv(symbol, timeframe, since, limit, params or {})
-            if not ohlcv:
-                print(f"No OHLCV data returned for {symbol} with timeframe {timeframe}.")
-                return pd.DataFrame(columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+            # If since is provided but limit is not, we'll fetch all data from since to now
+            if since is not None and limit is None:
+                all_ohlcv = []
+                current_since = since
+                
+                # Get the exchange's limit for OHLCV requests (default to 100 if not specified)
+                exchange_limit = self.exchange.rateLimit  # Rate limit in milliseconds
+                fetch_limit = 500  # Many exchanges support up to 500-1000 candles per request
+                if hasattr(self.exchange, 'options') and 'fetchOHLCVLimit' in self.exchange.options:
+                    fetch_limit = self.exchange.options['fetchOHLCVLimit']
+                elif self.exchange_id == 'okx':
+                    fetch_limit = 100  # OKX typically returns 100 by default
+                
+                # Convert timeframe to milliseconds for calculating the next timestamp
+                timeframe_ms = self.exchange.parse_timeframe(timeframe) * 1000
+                
+                while True:
+                    # Fetch a batch of OHLCV data
+                    batch = self.exchange.fetch_ohlcv(symbol, timeframe, current_since, fetch_limit, params or {})
+                    
+                    if not batch:
+                        break
+                    
+                    all_ohlcv.extend(batch)
+                    
+                    # If we got less than the limit, we've reached the end
+                    if len(batch) < fetch_limit:
+                        break
+                    
+                    # Calculate the next since timestamp
+                    # Use the last candle's timestamp plus one timeframe interval
+                    last_timestamp = batch[-1][0]
+                    current_since = last_timestamp + timeframe_ms
+                    
+                    # Check if we've reached the current time or the until timestamp
+                    current_time = self.exchange.milliseconds()
+                    end_time = until if until is not None else current_time
+                    if current_since >= end_time:
+                        break
+                    
+                    # Add a small delay to respect rate limits
+                    if exchange_limit > 0:
+                        time.sleep(exchange_limit / 1000.0)  # Convert to seconds
+                
+                if not all_ohlcv:
+                    print(f"No OHLCV data returned for {symbol} with timeframe {timeframe}.")
+                    return pd.DataFrame(columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+                
+                # Convert to DataFrame
+                df = pd.DataFrame(all_ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+                df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
+                
+                # Filter out any data beyond the until timestamp
+                if until is not None:
+                    until_dt = pd.to_datetime(until, unit='ms')
+                    df = df[df['timestamp'] <= until_dt]
+                
+                # Remove any duplicate timestamps (in case of overlapping batches)
+                df = df.drop_duplicates(subset=['timestamp'], keep='first')
+                df = df.sort_values('timestamp').reset_index(drop=True)
+                
+                return df
+            else:
+                # Original single-request behavior for when limit is specified or since is not provided
+                ohlcv = self.exchange.fetch_ohlcv(symbol, timeframe, since, limit, params or {})
+                if not ohlcv:
+                    print(f"No OHLCV data returned for {symbol} with timeframe {timeframe}.")
+                    return pd.DataFrame(columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
 
-
-            df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
-            df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
-            # It's common for exchanges (like OKX) to return the open time of the candle.
-            # For daily candles, this means 00:00 UTC of that day.
-            # The design doc mentions Beijing time (UTC+8). We'll handle timezones higher up.
-            return df
+                df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+                df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
+                return df
+                
         except ccxt.NetworkError as e:
             print(f"Network error while fetching OHLCV for {symbol}: {e}")
         except ccxt.ExchangeError as e:
@@ -264,6 +327,23 @@ if __name__ == "__main__":
             print(ohlcv_data.head())
         else:
             print(f"Could not fetch OHLCV data for {test_symbol} or data was empty.")
+
+        # Test the new pagination feature
+        print(f"\n--- Testing fetch_ohlcv with pagination ({test_symbol}, 1d, last 30 days) ---")
+        # Calculate timestamp for 30 days ago
+        from datetime import datetime, timedelta
+        thirty_days_ago = datetime.utcnow() - timedelta(days=30)
+        since_timestamp = int(thirty_days_ago.timestamp() * 1000)
+        
+        ohlcv_paginated = fetcher.fetch_ohlcv(symbol=test_symbol, timeframe='1d', since=since_timestamp)
+        if ohlcv_paginated is not None and not ohlcv_paginated.empty:
+            print(f"Fetched {len(ohlcv_paginated)} candles using pagination")
+            print("First 5 rows:")
+            print(ohlcv_paginated.head())
+            print("Last 5 rows:")
+            print(ohlcv_paginated.tail())
+        else:
+            print(f"Could not fetch paginated OHLCV data for {test_symbol}.")
 
         # Test fetch_ticker_price
         print(f"\n--- Testing fetch_ticker_price ({test_symbol} for {EXCHANGE_ID}) ---")
