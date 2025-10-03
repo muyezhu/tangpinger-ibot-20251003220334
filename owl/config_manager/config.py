@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 CONFIG_FILE_NAME = "config.toml"
+LOCAL_CONFIG_FILE_NAME = "config.local.toml"
 # Assuming the script is run from the root of the project or owl/main.py is the entry point
 # Adjust if necessary, e.g., if scripts are run from within module directories
 CONFIG_FILE_PATH = Path(__file__).resolve().parent.parent / CONFIG_FILE_NAME # Should point to project root/config.toml
@@ -24,6 +25,7 @@ CONFIG_FILE_PATH = Path(__file__).resolve().parent.parent / CONFIG_FILE_NAME # S
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 CONFIG_FILE_PATH = PROJECT_ROOT / CONFIG_FILE_NAME
+LOCAL_CONFIG_FILE_PATH = PROJECT_ROOT / LOCAL_CONFIG_FILE_NAME
 
 
 class ConfigError(Exception):
@@ -32,24 +34,31 @@ class ConfigError(Exception):
 
 def load_config():
     """
-    Loads the configuration from the config.toml file.
+    Loads the configuration from `config.local.toml` if it exists,
+    otherwise falls back to `config.toml`.
 
-    The config.toml file is expected to be in the project's root directory.
+    The config file is expected to be in the project's root directory.
 
     Returns:
         dict: A dictionary containing the configuration settings.
 
     Raises:
-        ConfigError: If the config file is not found or cannot be parsed.
+        ConfigError: If neither config file is found or a file cannot be parsed.
     """
-    if not CONFIG_FILE_PATH.exists():
+    config_path_to_use = None
+    if LOCAL_CONFIG_FILE_PATH.exists():
+        config_path_to_use = LOCAL_CONFIG_FILE_PATH
+    elif CONFIG_FILE_PATH.exists():
+        config_path_to_use = CONFIG_FILE_PATH
+    else:
         raise ConfigError(
-            f"Configuration file '{CONFIG_FILE_NAME}' not found at {CONFIG_FILE_PATH}. "
-            f"Please copy 'config.example.toml' to '{CONFIG_FILE_NAME}' and fill in your details."
+            f"Configuration file not found. Please create '{CONFIG_FILE_NAME}' or '{LOCAL_CONFIG_FILE_NAME}' "
+            f"in the project root at {PROJECT_ROOT}. You can copy 'config.example.toml' to get started."
         )
 
     try:
-        with open(CONFIG_FILE_PATH, 'r') as f:
+        with open(config_path_to_use, 'r') as f:
+            print(f"Loading configuration from: {config_path_to_use}")
             config = toml.load(f)
 
         # Ensure strategy section and its specific keys exist with defaults
@@ -60,9 +69,9 @@ def load_config():
 
         return config
     except toml.TomlDecodeError as e:
-        raise ConfigError(f"Error decoding '{CONFIG_FILE_NAME}': {e}")
+        raise ConfigError(f"Error decoding '{config_path_to_use.name}': {e}")
     except Exception as e:
-        raise ConfigError(f"An unexpected error occurred while loading '{CONFIG_FILE_NAME}': {e}")
+        raise ConfigError(f"An unexpected error occurred while loading '{config_path_to_use.name}': {e}")
 
 # Example of how to use it (optional, for testing within this file)
 if __name__ == "__main__":
