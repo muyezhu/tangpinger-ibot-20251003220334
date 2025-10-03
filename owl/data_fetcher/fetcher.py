@@ -99,27 +99,60 @@ class DataFetcher:
             print(f"Exchange {self.exchange_id} does not support fetching OHLCV data.")
             return None
 
-        try:
-            # ccxt returns OHLCV data as a list of lists
-            ohlcv = self.exchange.fetch_ohlcv(symbol, timeframe, since, limit, params or {})
-            if not ohlcv:
-                print(f"No OHLCV data returned for {symbol} with timeframe {timeframe}.")
-                return pd.DataFrame(columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+        all_ohlcv = []
+        
+        # If 'limit' is not provided, use the exchange's default, but we need a value for the loop logic.
+        # A common default is 100 or 500. We'll use 100 as a conservative value.
+        fetch_limit = limit if limit is not None else 100
 
+        while True:
+            try:
+                # Fetch the data
+                ohlcv = self.exchange.fetch_ohlcv(symbol, timeframe, since, fetch_limit, params or {})
 
-            df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
-            df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
-            # It's common for exchanges (like OKX) to return the open time of the candle.
-            # For daily candles, this means 00:00 UTC of that day.
-            # The design doc mentions Beijing time (UTC+8). We'll handle timezones higher up.
-            return df
-        except ccxt.NetworkError as e:
-            print(f"Network error while fetching OHLCV for {symbol}: {e}")
-        except ccxt.ExchangeError as e:
-            print(f"Exchange error while fetching OHLCV for {symbol}: {e}")
-        except Exception as e:
-            print(f"An unexpected error occurred while fetching OHLCV for {symbol}: {e}")
-        return None
+                if not ohlcv:
+                    # No more data to fetch
+                    break
+
+                all_ohlcv.extend(ohlcv)
+
+                # Determine the timestamp of the last fetched candle to use as 'since' for the next request
+                last_timestamp = ohlcv[-1][0]
+                since = last_timestamp + 1  # Start next fetch from the candle right after the last one
+
+                # If the number of returned candles is less than the limit, we've reached the end
+                if len(ohlcv) < fetch_limit:
+                    break
+                
+                # Respect rate limits
+                time.sleep(self.exchange.rateLimit / 1000) # rateLimit is in milliseconds
+
+            except ccxt.NetworkError as e:
+                print(f"Network error while fetching OHLCV for {symbol}: {e}")
+                # Depending on the strategy, you might want to retry here
+                break
+            except ccxt.ExchangeError as e:
+                print(f"Exchange error while fetching OHLCV for {symbol}: {e}")
+                break
+            except Exception as e:
+                print(f"An unexpected error occurred while fetching OHLCV for {symbol}: {e}")
+                break
+        
+        if not all_ohlcv:
+            print(f"No OHLCV data returned for {symbol} with timeframe {timeframe}.")
+            return pd.DataFrame(columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+
+        # Create DataFrame
+        df = pd.DataFrame(all_ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+        df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
+
+        # Remove duplicate timestamps, keeping the first entry
+        df.drop_duplicates(subset='timestamp', keep='first', inplace=True)
+        
+        # It's common for exchanges (like OKX) to return the open time of the candle.
+        # For daily candles, this means 00:00 UTC of that day.
+        # The design doc mentions Beijing time (UTC+8). We'll handle timezones higher up.
+        return df
 
     def fetch_ticker_price(self, symbol, params=None):
         """
@@ -264,6 +297,7 @@ if __name__ == "__main__":
             print(ohlcv_data.head())
         else:
             print(f"Could not fetch OHLCV data for {test_symbol} or data was empty.")
+
 
         # Test fetch_ticker_price
         print(f"\n--- Testing fetch_ticker_price ({test_symbol} for {EXCHANGE_ID}) ---")
