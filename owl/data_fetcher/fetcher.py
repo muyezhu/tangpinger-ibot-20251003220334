@@ -4,6 +4,7 @@ import time
 from datetime import datetime
 import os
 import pickle
+import pytz
 
 class DataFetcher:
     """
@@ -85,28 +86,31 @@ class DataFetcher:
             print(f"Error loading markets due to exchange issue: {e}. Some features might not work.")
 
 
-    def fetch_ohlcv(self, symbol, timeframe='1d', since=None, limit=None, params=None, force_fetch=None):
+    def fetch_ohlcv(self, symbol, timeframe='1d', since=None, until=None, limit=None, params=None, force_fetch=None, rate_limit_delay=None):
         """
         Fetches historical OHLCV (K-line) data.
 
         Supports caching of fetched data to speed up subsequent requests.
 
         If 'since' is provided, the function will attempt to fetch all available OHLCV data
-        starting from the 'since' timestamp up to the most recent data, making multiple
-        API calls if necessary. The 'limit' parameter, if also provided with 'since',
+        starting from the 'since' timestamp up to the most recent data (or 'until' if specified),
+        making multiple API calls if necessary. The 'limit' parameter, if also provided with 'since',
         will act as a cap on the total number of candles retrieved in this paginated fetch.
 
         If 'since' is not provided, it fetches the most recent candles, up to the number
         specified by 'limit' (or the exchange's default if 'limit' is None).
 
         API rate limits are automatically handled by the underlying ccxt library,
-        as rate limiting is enabled in the DataFetcher's configuration.
+        as rate limiting is enabled in the DataFetcher's configuration. Additional delay
+        can be specified via rate_limit_delay parameter.
 
         Args:
             symbol (str): The trading symbol (e.g., 'BTC/USDT').
             timeframe (str, optional): The timeframe for K-lines (e.g., '1m', '5m', '1h', '1d'). Defaults to '1d'.
             since (int, optional): Timestamp in milliseconds for the earliest candle to fetch.
                                    If None, fetches most recent data.
+            until (int, optional): Timestamp in milliseconds for the latest candle to fetch.
+                                   If None, fetches up to the most recent data.
             limit (int, optional): The maximum number of candles to fetch.
                                    If 'since' is given, this is the total max.
                                    If 'since' is None, this is the limit for recent data.
@@ -114,6 +118,8 @@ class DataFetcher:
             params (dict, optional): Extra parameters to pass to the exchange API.
             force_fetch (bool, optional): Overrides the instance's force_fetch setting for this specific call.
                                          If None, uses the instance's `self.force_fetch` setting.
+            rate_limit_delay (float, optional): Additional delay in seconds between API calls to respect rate limits.
+                                               If None, relies on ccxt's built-in rate limiting only.
 
         Returns:
             pandas.DataFrame: A DataFrame with columns ['timestamp', 'open', 'high', 'low', 'close', 'volume'],
@@ -129,11 +135,13 @@ class DataFetcher:
 
         # Cache setup
         since_str = str(since) if since is not None else "latest"
+        until_str = str(until) if until is not None else "current"
         cache_filename_parts = [
             self.exchange_id.lower(),
             symbol.replace('/', '_').lower(),
             timeframe,
-            since_str
+            since_str,
+            until_str
         ]
         # Filter out None or empty strings just in case, though 'since_str' handles 'since=None'
         cache_filename_parts = [part for part in cache_filename_parts if part]
@@ -157,7 +165,44 @@ class DataFetcher:
 
             if since is not None:
                 current_since = since
-                exchange_batch_limit = 100 # Default internal batch limit
+                
+                # Dynamically determine batch limit from exchange capabilities
+                # Most exchanges support fetching 100-1000 candles per request
+                # We'll use a conservative default and check if exchange provides limits
+                exchange_batch_limit = 500  # Increased default from 100 to 500 for efficiency
+                
+                # Try to get exchange-specific limits if available
+                if hasattr(self.exchange, 'describe') and callable(self.exchange.describe):
+                    try:
+                        exchange_info = self.exchange.describe()
+                        api_info = exchange_info.get('api', {})
+                        # Different exchanges store this info differently
+                        # Some common patterns:
+                        if 'fetchOHLCV' in api_info:
+                            fetch_info = api_info['fetchOHLCV']
+                            if isinstance(fetch_info, dict) and 'limit' in fetch_info:
+                                exchange_batch_limit = fetch_info.get('limit', exchange_batch_limit)
+                    except:
+                        pass  # Use default if we can't get exchange-specific info
+                
+                # Some exchanges have known limits
+                exchange_limits = {
+                    'binance': 1000,
+                    'okx': 300,  # OKX typically allows 100-300 per request
+                    'bybit': 200,
+                    'kraken': 720,
+                    'coinbase': 300,
+                    'huobi': 2000,
+                    'kucoin': 1500,
+                    'bitget': 200,
+                    'mexc': 1000,
+                    'gate': 1000,
+                }
+                
+                if self.exchange_id.lower() in exchange_limits:
+                    exchange_batch_limit = exchange_limits[self.exchange_id.lower()]
+                
+                print(f"Using batch limit of {exchange_batch_limit} for {self.exchange_id}")
 
                 # Calculate initial batch size considering the overall limit
                 # This ensures we don't over-fetch in the first call if limit < exchange_batch_limit
@@ -165,7 +210,16 @@ class DataFetcher:
                 if limit is not None:
                     current_batch_limit = min(limit, exchange_batch_limit)
 
+                # Track progress for large fetches
+                batch_count = 0
+                total_fetched = 0
+                
                 while True:
+                    # Check if we've reached the 'until' timestamp
+                    if until is not None and current_since >= until:
+                        print(f"Reached 'until' timestamp {until} ({self.exchange.iso8601(until)})")
+                        break
+                    
                     if limit is not None and len(all_ohlcv_data) >= limit:
                         break # Already fetched enough data
 
@@ -179,6 +233,10 @@ class DataFetcher:
                     if current_batch_limit <= 0 : # No more candles to fetch due to limit
                         break
 
+                    # Progress reporting for large fetches
+                    if batch_count % 10 == 0 and batch_count > 0:
+                        print(f"Progress: Fetched {total_fetched} candles so far for {symbol} ({timeframe})")
+                    
                     # print(f"Fetching {current_batch_limit} candles for {symbol} from {self.exchange.iso8601(current_since)}")
                     ohlcv_batch = self.exchange.fetch_ohlcv(
                         symbol,
@@ -189,9 +247,23 @@ class DataFetcher:
                     )
 
                     if ohlcv_batch:
+                        # Filter out candles beyond 'until' timestamp if specified
+                        if until is not None:
+                            ohlcv_batch = [candle for candle in ohlcv_batch if candle[0] < until]
+                        
+                        if not ohlcv_batch:  # All candles were filtered out
+                            break
+                            
                         all_ohlcv_data.extend(ohlcv_batch)
+                        total_fetched = len(all_ohlcv_data)
+                        batch_count += 1
+                        
                         last_timestamp_in_batch = ohlcv_batch[-1][0]
                         current_since = last_timestamp_in_batch + timeframe_duration_ms
+
+                        # Add rate limit delay if specified
+                        if rate_limit_delay is not None and rate_limit_delay > 0:
+                            time.sleep(rate_limit_delay)
 
                         # Break if fewer candles than requested were returned (end of data)
                         if len(ohlcv_batch) < current_batch_limit:
@@ -201,6 +273,10 @@ class DataFetcher:
                         # The check at the beginning of the loop (len(all_ohlcv_data) >= limit) handles this.
                     else:
                         break # No more data returned by exchange
+
+                # Final progress report
+                if total_fetched > 0:
+                    print(f"Completed: Fetched total of {total_fetched} candles for {symbol} ({timeframe})")
 
                 # Slice data if 'limit' was provided and we fetched more (e.g. due to batching)
                 if limit is not None and len(all_ohlcv_data) > limit:
@@ -274,6 +350,69 @@ class DataFetcher:
             print(f"An unexpected error occurred while fetching ticker for {symbol}: {e}")
         return None
 
+    def fetch_ohlcv_range(self, symbol, timeframe='1d', start_date=None, end_date=None, force_fetch=None, rate_limit_delay=None):
+        """
+        Convenience method to fetch OHLCV data for a specific date range.
+        
+        This method converts date strings to timestamps and calls fetch_ohlcv with proper parameters.
+        It ensures all data within the specified range is fetched, handling pagination automatically.
+        
+        Args:
+            symbol (str): The trading symbol (e.g., 'BTC/USDT').
+            timeframe (str, optional): The timeframe for K-lines (e.g., '1m', '5m', '1h', '1d'). Defaults to '1d'.
+            start_date (str or datetime, optional): Start date in 'YYYY-MM-DD' format or datetime object.
+            end_date (str or datetime, optional): End date in 'YYYY-MM-DD' format or datetime object.
+            force_fetch (bool, optional): Overrides the instance's force_fetch setting.
+            rate_limit_delay (float, optional): Additional delay in seconds between API calls.
+            
+        Returns:
+            pandas.DataFrame: A DataFrame with OHLCV data for the specified range.
+        """
+        since = None
+        until = None
+        
+        # Convert start_date to timestamp
+        if start_date is not None:
+            if isinstance(start_date, str):
+                from datetime import datetime
+                import pytz
+                dt_start = datetime.strptime(start_date, "%Y-%m-%d")
+                dt_start = pytz.utc.localize(dt_start)
+                since = int(dt_start.timestamp() * 1000)
+            elif hasattr(start_date, 'timestamp'):
+                since = int(start_date.timestamp() * 1000)
+            else:
+                raise ValueError(f"Invalid start_date format: {start_date}")
+                
+        # Convert end_date to timestamp
+        if end_date is not None:
+            if isinstance(end_date, str):
+                from datetime import datetime
+                import pytz
+                dt_end = datetime.strptime(end_date, "%Y-%m-%d")
+                # Add one day to include the full end date
+                dt_end = pytz.utc.localize(dt_end)
+                dt_end = dt_end + pd.Timedelta(days=1)
+                until = int(dt_end.timestamp() * 1000)
+            elif hasattr(end_date, 'timestamp'):
+                until = int(end_date.timestamp() * 1000)
+            else:
+                raise ValueError(f"Invalid end_date format: {end_date}")
+        
+        print(f"Fetching {symbol} {timeframe} data from {start_date} to {end_date}")
+        
+        # Call the main fetch_ohlcv method with converted timestamps
+        return self.fetch_ohlcv(
+            symbol=symbol,
+            timeframe=timeframe,
+            since=since,
+            until=until,
+            limit=None,  # No limit - fetch all data in range
+            params=None,
+            force_fetch=force_fetch,
+            rate_limit_delay=rate_limit_delay
+        )
+    
     def get_account_balance(self, currency_code=None):
         """
         Fetches account balance.
