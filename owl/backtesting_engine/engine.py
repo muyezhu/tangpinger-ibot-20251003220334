@@ -179,6 +179,19 @@ class BacktestingEngine:
         if self.historical_data is None or self.historical_data.empty:
             # Error message already printed by fetch_ohlcv or previous checks
             print(f"No data fetched for {symbol} ({timeframe}) since {start_date_str}. Backtest cannot proceed.")
+            try:
+                parsed_initial_capital = float(self.config.get('backtesting', {}).get('initial_capital'))
+            except (ValueError, TypeError):
+                parsed_initial_capital = self.portfolio_history[0]['total_value'] if self.portfolio_history else 0.0
+
+            risk_free_rate = self.config.get('strategy', {}).get('risk_free_rate', 0.0)
+            # Even without data, generate a report so downstream consumers receive a consistent callback.
+            generate_performance_report(
+                portfolio_history=self.portfolio_history,
+                trades_log=self.trades,
+                initial_capital=parsed_initial_capital,
+                risk_free_rate=risk_free_rate
+            )
             return
 
         # Implement end_date filtering
