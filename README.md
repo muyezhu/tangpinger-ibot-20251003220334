@@ -14,6 +14,7 @@ Trading cryptocurrencies involves significant risk. This bot is provided for edu
 - Dry-run mode for testing without real funds.
 - Backtesting engine to evaluate strategy performance on historical data.
 - Modular design.
+- Automatic pagination for fetching large historical datasets.
 
 ## Setup
 

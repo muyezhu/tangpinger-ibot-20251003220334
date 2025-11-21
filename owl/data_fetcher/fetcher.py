@@ -83,6 +83,7 @@ class DataFetcher:
     def fetch_ohlcv(self, symbol, timeframe='1d', since=None, limit=None, params=None):
         """
         Fetches historical OHLCV (K-line) data.
+        If 'since' is provided without 'limit', fetches all data from that timestamp to present.
 
         Args:
             symbol (str): The trading symbol (e.g., 'BTC/USDT').
@@ -100,19 +101,78 @@ class DataFetcher:
             return None
 
         try:
-            # ccxt returns OHLCV data as a list of lists
-            ohlcv = self.exchange.fetch_ohlcv(symbol, timeframe, since, limit, params or {})
-            if not ohlcv:
-                print(f"No OHLCV data returned for {symbol} with timeframe {timeframe}.")
-                return pd.DataFrame(columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+            # If since is provided without limit, fetch all data using pagination
+            if since is not None and limit is None:
+                all_ohlcv = []
+                current_since = since
 
+                # Determine fetch limit per request
+                fetch_limit = 500  # Default, most exchanges support 500-1000
+                if hasattr(self.exchange, 'options') and 'fetchOHLCVLimit' in self.exchange.options:
+                    fetch_limit = self.exchange.options['fetchOHLCVLimit']
+                elif self.exchange_id == 'okx':
+                    fetch_limit = 100  # OKX typically limits to 100
 
-            df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
-            df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
-            # It's common for exchanges (like OKX) to return the open time of the candle.
-            # For daily candles, this means 00:00 UTC of that day.
-            # The design doc mentions Beijing time (UTC+8). We'll handle timezones higher up.
-            return df
+                # Calculate timeframe duration in milliseconds
+                timeframe_duration_ms = self.exchange.parse_timeframe(timeframe) * 1000
+
+                max_retries = 3
+                retry_count = 0
+
+                while True:
+                    try:
+                        ohlcv = self.exchange.fetch_ohlcv(symbol, timeframe, current_since, fetch_limit, params or {})
+                        retry_count = 0  # Reset retry count on success
+                    except ccxt.NetworkError as e:
+                        retry_count += 1
+                        if retry_count >= max_retries:
+                            print(f"Network error while fetching OHLCV for {symbol}: {e}. Max retries exceeded.")
+                            return None
+                        print(f"Network error while fetching OHLCV for {symbol}: {e}. Retrying ({retry_count}/{max_retries})...")
+                        time.sleep(5)
+                        continue
+
+                    if not ohlcv:
+                        break
+
+                    # Check for infinite loop - if new data starts before or at our last timestamp
+                    if all_ohlcv and ohlcv[0][0] <= all_ohlcv[-1][0]:
+                        break
+
+                    all_ohlcv.extend(ohlcv)
+
+                    # If we got less than limit, we've reached the end
+                    if len(ohlcv) < fetch_limit:
+                        break
+
+                    # Move to next batch
+                    last_timestamp = ohlcv[-1][0]
+                    current_since = last_timestamp + timeframe_duration_ms
+
+                    # Respect rate limits
+                    if hasattr(self.exchange, 'rateLimit') and self.exchange.rateLimit > 0:
+                        time.sleep(self.exchange.rateLimit / 1000)
+
+                if not all_ohlcv:
+                    print(f"No OHLCV data returned for {symbol} with timeframe {timeframe}.")
+                    return pd.DataFrame(columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+
+                df = pd.DataFrame(all_ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+                # Remove duplicates and sort
+                df = df.drop_duplicates(subset=['timestamp'], keep='first')
+                df = df.sort_values('timestamp')
+                df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
+                return df
+            else:
+                # Original behavior for single request
+                ohlcv = self.exchange.fetch_ohlcv(symbol, timeframe, since, limit, params or {})
+                if not ohlcv:
+                    print(f"No OHLCV data returned for {symbol} with timeframe {timeframe}.")
+                    return pd.DataFrame(columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+
+                df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+                df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
+                return df
         except ccxt.NetworkError as e:
             print(f"Network error while fetching OHLCV for {symbol}: {e}")
         except ccxt.ExchangeError as e:
